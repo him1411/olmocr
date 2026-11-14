@@ -549,3 +549,11 @@ For olmOCR v2 Unit Testing Rewards with RL:
       url={https://arxiv.org/abs/2510.19817}, 
 }
 ```
+
+## Harbor parity runner
+
+The directory [`harbor_parity/`](harbor_parity/README.md) is an addition for the parity experiment of the
+[Harbor](https://github.com/harbor-framework/harbor) adapter `olmocr-bench`. It runs a Harbor-compatible agent
+(Claude Code by default) on olmOCR-Bench pages and scores the result with the unmodified
+`olmocr/bench/benchmark.py`. Reproduction steps for both sides are in
+[`harbor_parity/README.md`](harbor_parity/README.md). No other file of this repository is changed.
