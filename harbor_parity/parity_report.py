@@ -11,6 +11,9 @@ values for ``parity_experiment.json``:
 
     sample SEM = sqrt( sum (x_i - mean)^2 / ( n (n - 1) ) )
     match      = max(original) >= min(harbor) and max(harbor) >= min(original)
+    MSE        = mean over pages of (mean of the page's score over the original runs
+                 - mean over the Harbor runs)^2, with the page score = fraction of its
+                 tests passed (the Harbor reward); only pages scored in every run count
 
     python3 harbor_parity/parity_report.py \\
         --original <work dir>/scores/<run1>/score.json <work dir>/scores/<run2>/score.json ... \\
@@ -50,7 +53,10 @@ def load_original(path: Path) -> dict:
         notes.append(f"{len(state['failed_pages_included'])} page(s) with a failed agent command")
     if state.get("timed_out_pages"):
         notes.append(f"{len(state['timed_out_pages'])} timed-out page(s)")
-    return {"name": score["candidate"], "overall": score["overall_percent"], "by_source": score["by_source"], "n_tests": score["n_tests"], "notes": notes}
+    pages = score.get("page_pass_fraction")
+    if pages is None:
+        notes.append("score.json has no per-page scores (scored before page_pass_fraction existed); rescore it for the MSE")
+    return {"name": score["candidate"], "overall": score["overall_percent"], "by_source": score["by_source"], "n_tests": score["n_tests"], "notes": notes, "pages": pages}
 
 
 def load_harbor(path: Path, allow_unscored: bool = False) -> dict:
@@ -69,7 +75,29 @@ def load_harbor(path: Path, allow_unscored: bool = False) -> dict:
         notes.append(f"{job['test_errors']} test(s) raised an error (the original harness would report FAILED (errors))")
     if job["duplicates"]:
         die(f"{path}: {len(job['duplicates'])} task(s) occur in more than one trial. Each parity run must be its own Harbor job")
-    return {"name": path.name, "overall": score["overall_percent"], "by_source": score["by_source"], "n_tests": score["n_tests"], "notes": notes}
+    pages = {}
+    for trial in job["trials"].values():
+        if trial["tests"] and trial["reward"] is not None:
+            pdfs = {pdf for pdf, _ in trial["tests"]}
+            if len(pdfs) == 1:
+                pages[pdfs.pop()] = float(trial["reward"])
+    return {"name": path.name, "overall": score["overall_percent"], "by_source": score["by_source"], "n_tests": score["n_tests"], "notes": notes, "pages": pages}
+
+
+def page_mse(original: list[dict], harbor: list[dict]) -> tuple[float | None, int]:
+    """Mean squared difference of the per-page run means of the two sides."""
+    runs = original + harbor
+    if any(run["pages"] is None for run in runs):
+        return None, 0
+    common = set.intersection(*(set(run["pages"]) for run in runs))
+    if not common:
+        return None, 0
+
+    def side_mean(side: list[dict], page: str) -> float:
+        return sum(run["pages"][page] for run in side) / len(side)
+
+    squares = [(side_mean(original, page) - side_mean(harbor, page)) ** 2 for page in common]
+    return sum(squares) / len(squares), len(common)
 
 
 def describe(label: str, runs: list[float], decimals: int) -> str:
@@ -105,6 +133,11 @@ def main() -> None:
     print(describe("Harbor", harbor_runs, args.decimals))
     overlap = max(original_runs) >= min(harbor_runs) and max(harbor_runs) >= min(original_runs)
     print(f"run-score ranges overlap: {'yes' if overlap else 'NO'}")
+    mse, n_pages = page_mse(original, harbor)
+    if mse is None:
+        print("per-page MSE: not available (a run has no per-page scores)")
+    else:
+        print(f"per-page MSE between the sides' run means: {mse:.6f} over {n_pages} pages (page score = fraction of tests passed, 0 to 1)")
     if len(original_runs) != len(harbor_runs):
         print("warning: the two sides have a different number of runs")
     tests = {run["n_tests"] for run in original + harbor}
@@ -139,8 +172,10 @@ def main() -> None:
             }
         ],
         "ranges_overlap": overlap,
+        "per_page_mse": None if mse is None else round(mse, 6),
+        "per_page_mse_pages": n_pages,
     }
-    print("\nValues for parity_experiment.json (ranges_overlap is informational, not a field of that file):")
+    print("\nValues for parity_experiment.json (ranges_overlap and per_page_mse are informational, not fields of that file):")
     print(json.dumps(entry, indent=2, ensure_ascii=False))
     if args.json is not None:
         args.json.write_text(json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

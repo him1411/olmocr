@@ -107,6 +107,8 @@ def summarize(parsed: dict, tests: dict[tuple[str, str], str], candidate: str) -
         "mean_page_pass_fraction": sum(fractions.values()) / len(fractions) if fractions else None,
         "n_pages": len(fractions),
         "pages_at_full_score": sum(1 for value in fractions.values() if value == 1.0),
+        # Fraction of the page's tests that passed: the same number as the Harbor reward of that page.
+        "page_pass_fraction": dict(sorted(fractions.items())),
         "log_consistent": consistent,
         "errors": parsed["errors"],
         "failing_tests": sorted([pdf, test_id] for pdf, test_id in failed),

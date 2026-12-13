@@ -89,7 +89,8 @@ sees them; Harbor does not.
        --harbor <adapters repo>/jobs/parity-harbor-run1 ...
    ```
 
-   It prints the run arrays, `mean ± sample SEM` and the range-overlap check in the
+   It prints the run arrays, `mean ± sample SEM`, the range-overlap check and the
+   per-page MSE between the two sides (page score = fraction of its tests passed) in the
    form `parity_experiment.json` needs.
 
 Order required by the Harbor adapter guide: sanity check on 5 to 10 pages on both
