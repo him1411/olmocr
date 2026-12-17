@@ -32,12 +32,17 @@ Docker.
   `54a96a6fb6a2bd3b297e59869491db4d3625b711` (the directory that contains `bench_data/`).
 - Harbor 0.25.0 for the Harbor side.
 - Credentials in the environment when a real agent runs: `ANTHROPIC_API_KEY` (or
-  `ANTHROPIC_AUTH_TOKEN`), optionally `ANTHROPIC_BASE_URL`.
+  `ANTHROPIC_AUTH_TOKEN`), optionally `ANTHROPIC_BASE_URL`; or, for Amazon Bedrock,
+  `AWS_BEARER_TOKEN_BEDROCK` (a Bedrock API key) and `AWS_REGION`, with a Bedrock model
+  or inference-profile ID such as `us.anthropic.claude-haiku-5-5` as the model.
 
-Launch both sides from an environment that does **not** set `CLAUDE_CODE_USE_BEDROCK`,
-`AWS_BEARER_TOKEN_BEDROCK` or `CLAUDE_FORCE_OAUTH`. Harbor reads them and silently
-configures Claude Code for Bedrock or OAuth. `run_agent.py` refuses to start when it
-sees them; Harbor does not.
+Launch both sides from the same, minimal environment. Harbor reads
+`CLAUDE_CODE_USE_BEDROCK`, `AWS_BEARER_TOKEN_BEDROCK` and `CLAUDE_FORCE_OAUTH` and
+silently configures Claude Code for Bedrock or OAuth; set the Bedrock variables only
+when both sides are meant to use Bedrock. `run_agent.py` refuses `CLAUDE_FORCE_OAUTH`.
+A run may be made in parts (for example to renew short-lived credentials): give the
+Harbor jobs of one run a common directory (`--jobs-dir <run dir>`) and pass that
+directory to `parity_report.py` as the run.
 
 ## Step by step
 
@@ -144,8 +149,10 @@ dated model ID on both sides.
 - **Orchestration.** Harbor drives Docker Compose; this runner calls `docker` directly
   and hands environment variables over by name instead of on the command line. Inside
   the container the result is the same.
-- **Agent configurations.** The `claude-code` profile supports the Anthropic API and
-  an Anthropic-compatible endpoint. Bedrock, OAuth and gateway model prefixes are
+- **Agent configurations.** The `claude-code` profile supports the Anthropic API, an
+  Anthropic-compatible endpoint and Amazon Bedrock (configured as Harbor 0.27.0 does:
+  `CLAUDE_CODE_USE_BEDROCK=1`, the Bedrock key, `AWS_REGION`, and the allow-list
+  `bedrock-runtime.<region>.amazonaws.com`). OAuth and gateway model prefixes are
   refused.
 - **Confidence interval.** The `±` printed by `benchmark.py` comes from an unseeded
   bootstrap and can differ by 0.1 from the adapter's seeded script. It is not used for

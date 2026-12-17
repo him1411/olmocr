@@ -10,7 +10,7 @@ RESULTS_NAME = "olmocr_bench_results.json"
 
 
 def load(job_dir: Path) -> dict:
-    """Per-task facts of a Harbor job: output file, per-test outcomes, exceptions.
+    """Per-task facts of a Harbor job (or of a run made of several jobs): output file, per-test outcomes, exceptions.
 
     Returns ``{"trials": {task_id: {...}}, "duplicates": [...], "exceptions": Counter,
     "unscored": [...]}``. A task that occurs in more than one trial is reported in
@@ -21,9 +21,14 @@ def load(job_dir: Path) -> dict:
     exceptions: Counter = Counter()
     test_errors = 0
     output_status: Counter = Counter()
-    for result_path in sorted(job_dir.glob("*/result.json")):
+    # A run is one Harbor job, or a directory whose sub-directories are the jobs of one
+    # run made in parts (for example to renew short-lived credentials between parts).
+    # Trial results are the result.json files that name a task; job-level ones do not.
+    for result_path in sorted([*job_dir.glob("*/result.json"), *job_dir.glob("*/*/result.json")]):
         trial_dir = result_path.parent
         result = json.loads(result_path.read_text(encoding="utf-8"))
+        if "task_name" not in result:
+            continue
         task_id = str(result.get("task_name", trial_dir.name)).rsplit("__", 1)[-1]
         exception = (result.get("exception_info") or {}).get("exception_type")
         if exception:

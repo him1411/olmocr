@@ -14,9 +14,18 @@ Anthropic-compatible endpoint:
 * ``ANTHROPIC_BASE_URL``  optional custom endpoint. Harbor then also pins the model
   tier aliases to the chosen model, and so does this profile.
 
-Harbor additionally supports Bedrock, OAuth subscriptions and gateway providers
-selected through the model prefix. This profile refuses those configurations instead
-of guessing, because both sides of a parity run must use the same one.
+Amazon Bedrock, as in Harbor when ``AWS_BEARER_TOKEN_BEDROCK`` or
+``CLAUDE_CODE_USE_BEDROCK=1`` is set where it is launched: the model is a Bedrock model
+or inference-profile ID without a provider prefix (for example
+``us.anthropic.claude-haiku-5-5``), ``AWS_REGION`` selects the region (Harbor's
+default: ``us-east-1``), and the credentials are a Bedrock API key
+(``AWS_BEARER_TOKEN_BEDROCK``) or temporary keys (``AWS_ACCESS_KEY_ID``,
+``AWS_SECRET_ACCESS_KEY``, ``AWS_SESSION_TOKEN``). The agent-phase allow-list holds
+``bedrock-runtime.<region>.amazonaws.com``.
+
+Harbor additionally supports OAuth subscriptions and gateway providers selected
+through the model prefix. This profile refuses those configurations instead of
+guessing, because both sides of a parity run must use the same one.
 
 Options (``run_agent.py --agent-option name=value``), mirroring Harbor's agent kwargs:
 ``max_turns``, ``reasoning_effort``, ``max_budget_usd``, ``append_system_prompt``,
@@ -49,7 +58,11 @@ MODEL_ALIAS_VARIABLES = (
 )
 # Variables that make Harbor configure Claude Code for something other than the
 # Anthropic API. If they are set where Harbor is launched, the two sides differ.
-UNSUPPORTED_SELECTORS = ("CLAUDE_CODE_USE_BEDROCK", "AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_FORCE_OAUTH")
+UNSUPPORTED_SELECTORS = ("CLAUDE_FORCE_OAUTH",)
+BEDROCK_SELECTORS = ("AWS_BEARER_TOKEN_BEDROCK", "CLAUDE_CODE_USE_BEDROCK")
+# The AWS variables Harbor passes into the container in Bedrock mode (secrets marked).
+BEDROCK_PASSED = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE")
+BEDROCK_SECRETS = ("AWS_BEARER_TOKEN_BEDROCK", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_ACCESS_KEY_ID")
 
 # Failure classes, in the order and with the patterns Harbor 0.25.0 uses for its
 # installed agents (``ERROR_PATTERNS``); the last match in the output wins.
@@ -130,6 +143,15 @@ class ClaudeCode(AgentProfile):
     def _base_url(self) -> str | None:
         return (self.host_env.get("ANTHROPIC_BASE_URL") or "").strip() or None
 
+    def _bedrock(self) -> bool:
+        """Bedrock mode, decided the way Harbor 0.27.0 decides it."""
+        if (self.host_env.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip():
+            return True
+        return (self.host_env.get("CLAUDE_CODE_USE_BEDROCK") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+    def _aws_region(self) -> str:
+        return (self.host_env.get("AWS_REGION") or "").strip() or "us-east-1"
+
     def check_configuration(self) -> list[str]:
         selectors = [name for name in UNSUPPORTED_SELECTORS if (self.host_env.get(name) or "").strip()]
         if selectors:
@@ -137,9 +159,16 @@ class ClaudeCode(AgentProfile):
                 f"{', '.join(selectors)} set in the environment: Harbor would configure Claude Code for Bedrock or OAuth. "
                 "Unset them for both sides of the experiment."
             )
-        has_credentials = bool(self.host_env.get("ANTHROPIC_API_KEY") or self.host_env.get("ANTHROPIC_AUTH_TOKEN"))
-        if not has_credentials and self.options.get("allow_missing_credentials") != "1":
-            raise ValueError("neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set in the environment")
+        if self._bedrock():
+            if self._base_url():
+                raise ValueError("ANTHROPIC_BASE_URL cannot be combined with Bedrock mode")
+            has_credentials = bool(self.host_env.get("AWS_BEARER_TOKEN_BEDROCK") or self.host_env.get("AWS_ACCESS_KEY_ID"))
+            if not has_credentials and self.options.get("allow_missing_credentials") != "1":
+                raise ValueError("Bedrock mode needs AWS_BEARER_TOKEN_BEDROCK or temporary AWS keys in the environment")
+        else:
+            has_credentials = bool(self.host_env.get("ANTHROPIC_API_KEY") or self.host_env.get("ANTHROPIC_AUTH_TOKEN"))
+            if not has_credentials and self.options.get("allow_missing_credentials") != "1":
+                raise ValueError("neither ANTHROPIC_API_KEY nor ANTHROPIC_AUTH_TOKEN is set in the environment")
         warnings = []
         if not self._model_name:
             warnings.append("no model given: Claude Code will use its own default model")
@@ -150,12 +179,14 @@ class ClaudeCode(AgentProfile):
         return warnings
 
     def secret_values(self) -> list[str]:
-        names = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+        names = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", *BEDROCK_SECRETS)
         return [self.host_env[name] for name in names if self.host_env.get(name)]
 
     def model_hosts(self) -> list[str]:
         """Harbor allow-lists the host of the inference endpoint: the custom base URL if
         one is set, otherwise the default Anthropic API host."""
+        if self._bedrock():
+            return [f"bedrock-runtime.{self._aws_region()}.amazonaws.com"]
         base_url = self._base_url() or "https://api.anthropic.com"
         url = urlsplit(base_url)
         if url.scheme not in {"http", "https"} or not url.hostname or "*" in url.hostname:
@@ -168,9 +199,14 @@ class ClaudeCode(AgentProfile):
             {
                 "resolved_model": self._model_name,
                 "custom_base_url": self._base_url() is not None,
-                "credential": "ANTHROPIC_API_KEY"
-                if self.host_env.get("ANTHROPIC_API_KEY")
-                else ("ANTHROPIC_AUTH_TOKEN" if self.host_env.get("ANTHROPIC_AUTH_TOKEN") else None),
+                "bedrock": {"region": self._aws_region()} if self._bedrock() else None,
+                "credential": ("AWS_BEARER_TOKEN_BEDROCK" if self.host_env.get("AWS_BEARER_TOKEN_BEDROCK") else "AWS keys")
+                if self._bedrock()
+                else (
+                    "ANTHROPIC_API_KEY"
+                    if self.host_env.get("ANTHROPIC_API_KEY")
+                    else ("ANTHROPIC_AUTH_TOKEN" if self.host_env.get("ANTHROPIC_AUTH_TOKEN") else None)
+                ),
                 "cli_flags_restricted_network": self._cli_flags(web_tools_disabled=True),
             }
         )
@@ -274,6 +310,29 @@ class ClaudeCode(AgentProfile):
         """(plain variables, names of variables passed through from the runner's environment)."""
         env: dict[str, str] = {}
         secret: list[str] = []
+        if self._bedrock():
+            # Harbor 0.27.0, ``_resolve_auth_env`` in Bedrock mode: no API key or base URL,
+            # CLAUDE_CODE_USE_BEDROCK=1, the AWS variables that are set, AWS_REGION
+            # (default us-east-1), the two optional Bedrock settings, and an empty
+            # ANTHROPIC_AUTH_TOKEN.
+            if (self.host_env.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip():
+                secret.append("CLAUDE_CODE_OAUTH_TOKEN")
+            env["CLAUDE_CODE_USE_BEDROCK"] = "1"
+            if self.host_env.get("AWS_BEARER_TOKEN_BEDROCK"):
+                secret.append("AWS_BEARER_TOKEN_BEDROCK")
+            for name in BEDROCK_PASSED:
+                if self.host_env.get(name):
+                    if name in BEDROCK_SECRETS:
+                        secret.append(name)
+                    else:
+                        env[name] = self.host_env[name]
+            env["AWS_REGION"] = self._aws_region()
+            if self.host_env.get("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION"):
+                env["ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION"] = self.host_env["ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION"]
+            if (self.host_env.get("DISABLE_PROMPT_CACHING") or "").strip() == "1":
+                env["DISABLE_PROMPT_CACHING"] = "1"
+            env["ANTHROPIC_AUTH_TOKEN"] = ""
+            return self._common_environment(env), tuple(secret)
         has_key = bool(self.host_env.get("ANTHROPIC_API_KEY"))
         has_token = bool(self.host_env.get("ANTHROPIC_AUTH_TOKEN"))
         if has_key:
@@ -287,6 +346,10 @@ class ClaudeCode(AgentProfile):
             env["ANTHROPIC_AUTH_TOKEN"] = ""
         if (self.host_env.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip():
             secret.append("CLAUDE_CODE_OAUTH_TOKEN")
+        return self._common_environment(env), tuple(secret)
+
+    def _common_environment(self, env: dict[str, str]) -> dict[str, str]:
+        """The part of Harbor's ``run()`` environment that follows the credentials."""
         if self.host_env.get("CLAUDE_CODE_MAX_OUTPUT_TOKENS"):
             env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = self.host_env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]
         if self._model_name:
@@ -302,7 +365,7 @@ class ClaudeCode(AgentProfile):
         if thinking:
             env["MAX_THINKING_TOKENS"] = thinking
         env["CLAUDE_CONFIG_DIR"] = f"{LOGS_DIR}/sessions"
-        return env, tuple(secret)
+        return env
 
     def agent_commands(self, instruction: str, *, web_tools_disabled: bool) -> list[AgentCommand]:
         env, secret = self._environment()
